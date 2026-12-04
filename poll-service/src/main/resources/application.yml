@@ -3,9 +3,9 @@ spring:
     name: poll-service
 
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/polldb}
-    username: ${SPRING_DATASOURCE_USERNAME:polluser}
-    password: ${SPRING_DATASOURCE_PASSWORD:pollpassword}
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/polling_system}
+    username: ${SPRING_DATASOURCE_USERNAME:postgres}
+    password: ${SPRING_DATASOURCE_PASSWORD:admin}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 10
@@ -24,7 +24,8 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
-    baseline-on-migrate: true
+    baseline-on-migrate: false
+    table: flyway_schema_history_poll
 
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}

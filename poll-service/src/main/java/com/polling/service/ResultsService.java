@@ -3,6 +3,7 @@ package com.polling.service;
 import com.polling.repository.VoteRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -16,12 +17,21 @@ import java.util.UUID;
  * Falls back to DB aggregation if Redis is unavailable or has no data yet.
  */
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class ResultsService {
 
+    @Qualifier("redisTemplate")
     private final RedisTemplate<String, String> redisTemplate;
     private final VoteRepository voteRepository;
+
+    public ResultsService(
+            @Qualifier("redisTemplate")
+            RedisTemplate<String, String> redisTemplate,
+            VoteRepository voteRepository
+    ) {
+        this.redisTemplate = redisTemplate;
+        this.voteRepository = voteRepository;
+    }
 
     /**
      * Returns vote counts per optionId for the given poll.

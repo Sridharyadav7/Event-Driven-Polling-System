@@ -4,7 +4,7 @@
 
     <!-- JSON appender for structured logging (production) -->
     <appender name="JSON_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
-        <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+        <encoder class="net.logstash.logback.encoder.LoggingEventCompositeJsonEncoder">
             <providers>
                 <timestamp>
                     <fieldName>timestamp</fieldName>
@@ -16,11 +16,15 @@
                     <shortenedLoggerNameLength>36</shortenedLoggerNameLength>
                 </loggerName>
                 <message/>
-                <mdc/>   <!-- Includes traceId, userId from MDC -->
+                <mdc/>
                 <arguments/>
                 <stackTrace/>
+                <pattern>
+                    <pattern>
+                        {"service":"${appName}"}
+                    </pattern>
+                </pattern>
             </providers>
-            <customFields>{"service":"${appName}"}</customFields>
         </encoder>
     </appender>
 

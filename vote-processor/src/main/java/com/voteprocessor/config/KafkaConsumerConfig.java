@@ -43,6 +43,7 @@ public class KafkaConsumerConfig {
         config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
         config.put(JsonDeserializer.TRUSTED_PACKAGES, "com.voteprocessor.event,com.polling.event");
         config.put(JsonDeserializer.VALUE_DEFAULT_TYPE, VoteCastEvent.class.getName());
+        config.put(JsonDeserializer.USE_TYPE_INFO_HEADERS, false);
         return new DefaultKafkaConsumerFactory<>(config);
     }
 

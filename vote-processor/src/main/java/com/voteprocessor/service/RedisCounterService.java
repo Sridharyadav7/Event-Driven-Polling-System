@@ -5,6 +5,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -16,12 +17,20 @@ import java.util.UUID;
  * the @CircuitBreaker annotation (AOP doesn't work on self-invocation within the same bean).
  */
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class RedisCounterService {
 
     private final RedisTemplate<String, String> redisTemplate;
     private final MeterRegistry meterRegistry;
+
+    public RedisCounterService(
+            @Qualifier("redisTemplate")
+            RedisTemplate<String, String> redisTemplate,
+            MeterRegistry meterRegistry
+    ) {
+        this.redisTemplate = redisTemplate;
+        this.meterRegistry = meterRegistry;
+    }
 
     /**
      * Increment the live vote tally in Redis: HINCRBY poll:{pollId}:results {optionId} 1

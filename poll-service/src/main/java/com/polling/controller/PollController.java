@@ -45,7 +45,7 @@ public class PollController {
 
     /** Get a poll with live vote counts. Public endpoint. */
     @GetMapping("/{pollId}")
-    public ResponseEntity<PollResponse> getPoll(@PathVariable UUID pollId) {
+    public ResponseEntity<PollResponse> getPoll(@PathVariable("pollId") UUID pollId) {
         return ResponseEntity.ok(pollService.getPoll(pollId));
     }
 
@@ -55,7 +55,7 @@ public class PollController {
      */
     @PostMapping("/{pollId}/vote")
     public ResponseEntity<Void> castVote(
-            @PathVariable UUID pollId,
+            @PathVariable("pollId") UUID pollId,
             @AuthenticationPrincipal UUID voterId,
             @Valid @RequestBody VoteRequest request) {
         pollService.castVote(pollId, voterId, request);
@@ -64,7 +64,7 @@ public class PollController {
 
     /** Get live vote results for a poll. Public endpoint. */
     @GetMapping("/{pollId}/results")
-    public ResponseEntity<PollResponse> getResults(@PathVariable UUID pollId) {
+    public ResponseEntity<PollResponse> getResults(@PathVariable("pollId") UUID pollId) {
         return ResponseEntity.ok(pollService.getPoll(pollId));
     }
 }

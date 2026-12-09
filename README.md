@@ -1,7 +1,7 @@
 # Event-Driven Polling System
 
 A production-grade real-time polling/voting platform demonstrating modern Java backend skills:
-**Spring Boot 3 · Kafka · Redis · PostgreSQL · JWT · Testcontainers · Docker · Kubernetes**
+**Spring Boot 3 · Kafka · Redis · PostgreSQL · JWT · Testcontainers · Docker · Render**
 
 ---
 
@@ -96,7 +96,7 @@ cd polling-system
 mvn clean package -DskipTests
 
 # Start poll-service (dev profile seeds sample data)
-java -jar poll-service/target/poll-service-*.jar \
+java -jar poll-service/target/poll-service-*-exec.jar \
   --spring.profiles.active=dev \
   --spring.datasource.url=jdbc:postgresql://localhost:5432/polldb \
   --spring.datasource.username=polluser \
@@ -274,48 +274,78 @@ When running with `--spring.profiles.active=dev` (or `APP_SEED_ENABLED=true`), t
 
 ## Environment Variables
 
-### poll-service
+Production requires `SPRING_PROFILES_ACTIVE=prod`. Never commit real values.
+
+### Required by both services
+
+| Variable | Description |
+|----------|-------------|
+| `SPRING_PROFILES_ACTIVE` | Must be `prod` on Render |
+| `SPRING_DATASOURCE_URL` | Neon PostgreSQL JDBC URL, including SSL settings |
+| `SPRING_DATASOURCE_USERNAME` | Neon database user |
+| `SPRING_DATASOURCE_PASSWORD` | Neon database password |
+| `KAFKA_BOOTSTRAP_SERVERS` | Aiven Kafka bootstrap server |
+| `KAFKA_SECURITY_PROTOCOL` | `SASL_SSL` |
+| `KAFKA_SASL_MECHANISM` | `SCRAM-SHA-256` |
+| `KAFKA_SASL_USERNAME` | Aiven Kafka username |
+| `KAFKA_SASL_PASSWORD` | Aiven Kafka password |
+| `KAFKA_SSL_TRUSTSTORE_LOCATION` | `/app/ca.pem` |
+| `KAFKA_SSL_TRUSTSTORE_TYPE` | `PEM` |
+| `REDIS_HOST` | Upstash Redis hostname |
+| `REDIS_PORT` | Upstash Redis port |
+| `REDIS_PASSWORD` | Upstash Redis password |
+| `REDIS_TLS_ENABLED` | `true` |
+
+`KAFKA_SASL_JAAS_CONFIG` may be supplied instead of the Kafka username/password pair. Optional Kafka/Redis truststore variables exist for private CA providers.
+
+### poll-service only
+
+| Variable | Description |
+|----------|-------------|
+| `JWT_SECRET` | HS256 signing key, at least 32 bytes, not a placeholder |
+| `CORS_ALLOWED_ORIGINS` | Exact frontend origin |
+
+### Optional
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/polldb` | PostgreSQL URL |
-| `SPRING_DATASOURCE_USERNAME` | `polluser` | DB username |
-| `SPRING_DATASOURCE_PASSWORD` | `pollpassword` | DB password |
-| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka brokers |
-| `REDIS_HOST` | `localhost` | Redis host |
-| `REDIS_PORT` | `6379` | Redis port |
-| `JWT_SECRET` | *(required in prod)* | HS256 key (≥32 chars) |
-| `JWT_EXPIRATION_MS` | `86400000` | Token TTL (ms) |
-
-### vote-processor
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `SPRING_DATASOURCE_URL` | Same as above | PostgreSQL URL |
-| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka brokers |
-| `REDIS_HOST` | `localhost` | Redis host |
-| `KAFKA_CONSUMER_GROUP` | `vote-processor-group` | Kafka group ID |
+| `PORT` | Render-assigned | Injected by Render |
+| `SERVER_PORT` | `8080` / `8082` | Local fallback when `PORT` is absent |
+| `APP_ENV` | `local` | Metrics environment tag |
+| `JWT_EXPIRATION_MS` | `86400000` | JWT TTL |
+| `KAFKA_CONSUMER_GROUP` | `vote-processor-group` | Vote Processor consumer group |
+| `KAFKA_TOPIC_VOTE_CAST` | `vote_cast` | Vote topic |
+| `KAFKA_TOPIC_VOTE_CAST_DLT` | `vote_cast.DLT` | Dead-letter topic |
+| `DB_POOL_MAX_SIZE` / `DB_POOL_MIN_IDLE` | `10` / `2` | Hikari pool sizing |
 
 ---
 
-## Kubernetes Deployment
+## Render Deployment
 
-```bash
-# Apply all manifests
-kubectl apply -k k8s/base/
+Both services run as Docker web services. Render must use the repository root as
+the Docker build context because the Dockerfiles copy the parent POM, both module
+POMs, and `ca.pem`.
 
-# Check pods
-kubectl get pods -n polling-system
+| Service | Dockerfile | Health check |
+|---------|------------|--------------|
+| poll-service | `poll-service/Dockerfile` | `/actuator/health` |
+| vote-processor | `vote-processor/Dockerfile` | `/actuator/health` |
 
-# Port-forward for local access
-kubectl port-forward -n polling-system svc/poll-service 8080:80
-```
+Render injects `PORT`; both applications use it automatically. Set
+`SPRING_PROFILES_ACTIVE=prod` and the environment variables listed above for each
+service. `ca.pem` is the public Aiven CA certificate and must be committed to the
+repository so Render and GitHub Actions can copy it into the image.
 
-Before deploying, update `k8s/base/secrets.yaml` with real base64-encoded values:
-```bash
-echo -n "your-real-jwt-secret-32-chars-min" | base64
-echo -n "your-db-password" | base64
-```
+The applications create `vote_cast` and `vote_cast.DLT` with 2 partitions and
+replication factor 2, matching Aiven. Upstash Redis uses TLS; Neon PostgreSQL is
+shared by both services, with separate Flyway history tables.
+
+Render free web services can sleep after inactivity. Vote Processor must remain
+awake to consume Kafka continuously; use an uptime ping, a paid always-on
+instance, or a background-worker plan if continuous consumption is required.
+
+Legacy Kubernetes manifests remain under `k8s/base` but are not used for the
+Render deployment.
 
 ---
 

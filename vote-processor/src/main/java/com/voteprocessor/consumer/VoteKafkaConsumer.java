@@ -45,9 +45,11 @@ public class VoteKafkaConsumer {
             acknowledgment.acknowledge();
             log.info("Acknowledged event {} at offset {}", event.getEventId(), record.offset());
         } catch (Exception e) {
-            // Don't acknowledge — Kafka will redeliver. VoteProcessingService handles idempotency.
-            log.error("Failed to process event {} — will retry: {}", event.getEventId(), e.getMessage(), e);
-            // Nack: triggers retry/DLQ depending on container config
+            // Propagate to Spring Kafka's configured error handler so bounded
+            // retries and the DLT recoverer can run. Never acknowledge here.
+            log.error("Failed to process event {} — will retry or publish to DLT: {}",
+                    event.getEventId(), e.getMessage(), e);
+            throw e;
         } finally {
             MDC.remove("eventId");
             MDC.remove("pollId");

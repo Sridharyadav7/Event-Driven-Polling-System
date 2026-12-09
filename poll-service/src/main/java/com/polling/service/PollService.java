@@ -1,26 +1,32 @@
 package com.polling.service;
 
-import com.polling.config.KafkaConfig;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.polling.dto.CreatePollRequest;
 import com.polling.dto.PollResponse;
 import com.polling.dto.VoteRequest;
 import com.polling.entity.Poll;
+import com.polling.entity.PollOutboxEvent;
 import com.polling.entity.User;
+import com.polling.entity.VoteAcceptance;
 import com.polling.event.VoteCastEvent;
 import com.polling.exception.*;
+import com.polling.repository.PollOutboxRepository;
 import com.polling.repository.PollRepository;
 import com.polling.repository.UserRepository;
-import com.polling.repository.VoteRepository;
+import com.polling.repository.VoteAcceptanceRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Instant;
 import java.util.List;
@@ -32,9 +38,10 @@ import java.util.stream.Collectors;
  *
  * Vote flow:
  * 1. Validate poll is active and option is valid.
- * 2. Check for duplicate vote (early exit with 409).
- * 3. Publish VoteCastEvent to Kafka (idempotent producer).
- * 4. Return 200 immediately — the VoteProcessor handles DB/Redis writes asynchronously.
+ * 2. Reject duplicate votes early with HTTP 409.
+ * 3. Persist the vote acceptance and its Kafka outbox event in one transaction.
+ * 4. Return 200 once the transaction commits. The outbox relay publishes the
+ *    event asynchronously and VoteProcessor handles the projection/Redis writes.
  */
 @Service
 @RequiredArgsConstructor
@@ -43,8 +50,9 @@ public class PollService {
 
     private final PollRepository pollRepository;
     private final UserRepository userRepository;
-    private final VoteRepository voteRepository;
-    private final KafkaTemplate<String, VoteCastEvent> kafkaTemplate;
+    private final VoteAcceptanceRepository voteAcceptanceRepository;
+    private final PollOutboxRepository pollOutboxRepository;
+    private final ObjectMapper objectMapper;
     private final ResultsService resultsService;
     private final MeterRegistry meterRegistry;
 
@@ -98,9 +106,9 @@ public class PollService {
     /**
      * Cast a vote:
      * - Validates poll is active and optionId is valid.
-     * - Rejects duplicate vote early (before Kafka) with HTTP 409.
-     * - Publishes VoteCastEvent to Kafka and returns immediately.
-     * The VoteProcessor handles the actual DB write and Redis increment.
+     * - Rejects duplicate vote early with HTTP 409.
+     * - Persists the vote acceptance and its Kafka publication intent atomically.
+     * - Returns after the database commit; publication is handled by the relay.
      */
     @Transactional
     public void castVote(UUID pollId, UUID voterId, VoteRequest request) {
@@ -118,8 +126,19 @@ public class PollService {
             throw new InvalidOptionException("Option '" + request.getOptionId() + "' is not valid for this poll");
         }
 
-        // Reject duplicate vote early — avoids publishing unnecessary Kafka events
-        if (voteRepository.existsByPollIdAndVoterId(pollId, voterId)) {
+        // Fast duplicate path. The unique constraint below is the final arbiter
+        // for concurrent duplicate requests.
+        if (voteAcceptanceRepository.existsByPollIdAndVoterId(pollId, voterId)) {
+            throw new DuplicateVoteException("User has already voted on poll " + pollId);
+        }
+
+        try {
+            voteAcceptanceRepository.saveAndFlush(VoteAcceptance.builder()
+                    .pollId(pollId)
+                    .voterId(voterId)
+                    .optionId(request.getOptionId())
+                    .build());
+        } catch (DataIntegrityViolationException e) {
             throw new DuplicateVoteException("User has already voted on poll " + pollId);
         }
 
@@ -131,14 +150,20 @@ public class PollService {
                 .timestamp(Instant.now())
                 .build();
 
-        // Use pollId as partition key so all votes for a poll go to the same partition (ordering)
-        kafkaTemplate.send(KafkaConfig.VOTE_CAST_TOPIC, pollId.toString(), event);
-        log.info("Published VoteCastEvent {} for poll {} by voter {}", event.getEventId(), pollId, voterId);
+        // The outbox row and acceptance row commit together. No Kafka call is
+        // made in the request transaction.
+        pollOutboxRepository.save(PollOutboxEvent.builder()
+                .eventId(event.getEventId())
+                .eventType(PollOutboxEvent.VOTE_CAST_EVENT_TYPE)
+                .aggregateId(pollId)
+                .payload(serialize(event))
+                .status(PollOutboxEvent.Status.PENDING)
+                .nextRetryAt(Instant.now())
+                .build());
 
-        Counter.builder("votes.submitted.total")
-                .description("Total vote events published to Kafka")
-                .register(meterRegistry)
-                .increment();
+        recordAcceptedVote();
+        log.info("Queued VoteCastEvent {} for poll {} by voter {}",
+                event.getEventId(), pollId, voterId);
     }
 
     /** Scheduled job: closes polls whose end time has passed. Runs every minute. */
@@ -178,5 +203,36 @@ public class PollService {
     private Poll findActivePollOrThrow(UUID pollId) {
         return pollRepository.findById(pollId)
                 .orElseThrow(() -> new PollNotFoundException("Poll not found: " + pollId));
+    }
+
+    private String serialize(VoteCastEvent event) {
+        try {
+            return objectMapper.writeValueAsString(event);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(
+                    "Failed to serialize outbox payload for event " + event.getEventId(), e);
+        }
+    }
+
+    private void recordAcceptedVote() {
+        Runnable increment = () -> {
+            incrementCounter("votes.submitted.total");
+            incrementCounter("poll.outbox.events.enqueued.total");
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            increment.run();
+                        }
+                    });
+        } else {
+            increment.run();
+        }
+    }
+
+    private void incrementCounter(String name) {
+        Counter.builder(name).register(meterRegistry).increment();
     }
 }

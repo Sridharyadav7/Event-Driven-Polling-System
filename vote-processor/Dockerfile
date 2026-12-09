@@ -1,28 +1,43 @@
-# Multi-stage build for vote-processor
-FROM eclipse-temurin:17-jdk-alpine AS builder
-WORKDIR /build
+# syntax=docker/dockerfile:1
 
-COPY pom.xml ../pom.xml
-COPY vote-processor/pom.xml ./pom.xml
+# Stage 1: Build the Vote Processor module. Poll Service is compiled because the
+# vote-processor test-scope dependency is part of the Maven reactor, but only
+# the vote-processor jar is copied into the runtime image.
+FROM maven:3.9-eclipse-temurin-17-alpine AS builder
+WORKDIR /workspace
+
+# Copy the parent and all module POMs first so Maven can resolve the reactor.
+COPY pom.xml ./pom.xml
+COPY poll-service/pom.xml ./poll-service/pom.xml
+COPY vote-processor/pom.xml ./vote-processor/pom.xml
 
 RUN --mount=type=cache,target=/root/.m2 \
-    mvn -f ../pom.xml dependency:go-offline -pl vote-processor -am -q 2>/dev/null || true
+    mvn -B -pl vote-processor -am dependency:go-offline -DskipTests
 
-COPY vote-processor/src ./src
-COPY ../pom.xml ../pom.xml
+# Poll Service sources are needed because vote-processor has a test-scoped
+# dependency on the poll-service module in the reactor. Tests are not compiled
+# into or copied to the runtime image.
+COPY poll-service/src ./poll-service/src
+COPY vote-processor/src ./vote-processor/src
 
 RUN --mount=type=cache,target=/root/.m2 \
-    mvn -f ../pom.xml clean package -pl vote-processor -am -DskipTests -q
+    mvn -B -pl vote-processor -am clean package -Dmaven.test.skip=true
 
+# Stage 2: Lightweight Java 17 runtime.
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
 
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+
+COPY --from=builder /workspace/vote-processor/target/vote-processor-*.jar app.jar
+COPY --chown=appuser:appgroup ca.pem /app/ca.pem
+
 USER appuser
 
-COPY --from=builder /build/target/vote-processor-*.jar app.jar
+EXPOSE 10000
 
-EXPOSE 8082
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
+    CMD wget -q -O - "http://localhost:${PORT:-8082}/actuator/health" | grep -q '"status":"UP"' || exit 1
 
 ENTRYPOINT ["java", \
   "-XX:+UseContainerSupport", \

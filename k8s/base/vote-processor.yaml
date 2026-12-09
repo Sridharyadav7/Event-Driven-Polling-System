@@ -22,6 +22,8 @@ spec:
           ports:
             - containerPort: 8082
           env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: prod
             - name: SPRING_DATASOURCE_URL
               value: jdbc:postgresql://postgres-service:5432/polldb
             - name: SPRING_DATASOURCE_USERNAME
@@ -33,8 +35,29 @@ spec:
                   key: db-password
             - name: KAFKA_BOOTSTRAP_SERVERS
               value: kafka-service:9092
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: KAFKA_SASL_MECHANISM
+              value: SCRAM-SHA-512
+            - name: KAFKA_SASL_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: polling-secrets
+                  key: kafka-sasl-username
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: polling-secrets
+                  key: kafka-sasl-password
             - name: REDIS_HOST
               value: redis-service
+            - name: REDIS_TLS_ENABLED
+              value: "true"
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: polling-secrets
+                  key: redis-password
             - name: KAFKA_CONSUMER_GROUP
               value: vote-processor-group
             - name: APP_ENV

@@ -23,6 +23,8 @@ mvnw.cmd
 # Logs
 *.log
 logs/
+build-output.txt
+test-output.txt
 
 # OS
 .DS_Store

@@ -1,11 +1,24 @@
-# Dev profile: verbose logging, data seeding enabled
+# Dev profile: local-only defaults, verbose logging, data seeding enabled.
 spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/polling_system}
+    username: ${SPRING_DATASOURCE_USERNAME:postgres}
+    password: ${SPRING_DATASOURCE_PASSWORD:admin}
   jpa:
     show-sql: true
 
 app:
   seed:
     enabled: true
+  jwt:
+    secret: ${JWT_SECRET:ThisIsAVerySecretKeyForJWTSigningThatIsLongEnough256bits}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+    allowed-methods: ${CORS_ALLOWED_METHODS:GET,POST,PUT,PATCH,DELETE,OPTIONS}
+    allowed-headers: ${CORS_ALLOWED_HEADERS:Authorization,Content-Type,Accept,Origin,X-Requested-With}
+    exposed-headers: ${CORS_EXPOSED_HEADERS:X-Trace-Id}
+    allow-credentials: ${CORS_ALLOW_CREDENTIALS:false}
+    max-age: ${CORS_MAX_AGE:3600}
 
 logging:
   level:

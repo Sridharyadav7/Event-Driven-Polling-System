@@ -1,7 +1,6 @@
 -- V1: Initial schema for the Poll Service
 -- PostgreSQL with JSONB for poll options and UUID primary keys
 
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
 -- Users table
 CREATE TABLE IF NOT EXISTS users (

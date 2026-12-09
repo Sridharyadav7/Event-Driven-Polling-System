@@ -22,6 +22,8 @@ spec:
           ports:
             - containerPort: 8080
           env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: prod
             - name: SPRING_DATASOURCE_URL
               value: jdbc:postgresql://postgres-service:5432/polldb
             - name: SPRING_DATASOURCE_USERNAME
@@ -33,13 +35,45 @@ spec:
                   key: db-password
             - name: KAFKA_BOOTSTRAP_SERVERS
               value: kafka-service:9092
+            - name: KAFKA_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: KAFKA_SASL_MECHANISM
+              value: SCRAM-SHA-512
+            - name: KAFKA_SASL_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: polling-secrets
+                  key: kafka-sasl-username
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: polling-secrets
+                  key: kafka-sasl-password
             - name: REDIS_HOST
               value: redis-service
+            - name: REDIS_TLS_ENABLED
+              value: "true"
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: polling-secrets
+                  key: redis-password
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
                   name: polling-secrets
                   key: jwt-secret
+            # REQUIRED: set to the exact origin of the separately hosted frontend.
+            - name: CORS_ALLOWED_ORIGINS
+              value: https://polling-frontend.production
+            - name: CORS_ALLOWED_METHODS
+              value: GET,POST,PUT,PATCH,DELETE,OPTIONS
+            - name: CORS_ALLOWED_HEADERS
+              value: Authorization,Content-Type,Accept,Origin,X-Requested-With
+            - name: CORS_EXPOSED_HEADERS
+              value: X-Trace-Id
+            - name: CORS_ALLOW_CREDENTIALS
+              value: "false"
             - name: APP_ENV
               value: production
           readinessProbe:
@@ -76,19 +110,28 @@ spec:
       targetPort: 8080
   type: ClusterIP
 ---
+# Required deployment hostname: polling-api.production
+# Required TLS Secret: polling-api-tls (certificate/key are supplied by deployment).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: poll-service-ingress
   namespace: polling-system
   annotations:
-    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "1m"
 spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - polling-api.production
+      secretName: polling-api-tls
   rules:
-    - host: api.polling.example.com
+    - host: polling-api.production
       http:
         paths:
-          - path: /
+          - path: /api
             pathType: Prefix
             backend:
               service:

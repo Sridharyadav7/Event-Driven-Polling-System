@@ -6,16 +6,15 @@ on:
   pull_request:
     branches: [main, develop]
 
+permissions:
+  contents: read
+  checks: write
+
 jobs:
   build-and-test:
     name: Build & Test
     runs-on: ubuntu-latest
-
-    services:
-      # Testcontainers will spin up its own containers — no manual setup needed
-      docker:
-        image: docker:dind
-        options: --privileged
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -30,7 +29,6 @@ jobs:
 
       - name: Build and run tests
         run: mvn clean verify -B
-        working-directory: polling-system
         env:
           # Allow Testcontainers to use Docker socket
           TESTCONTAINERS_RYUK_DISABLED: "false"
@@ -38,9 +36,10 @@ jobs:
       - name: Publish test results
         uses: dorny/test-reporter@v1
         if: always()
+        continue-on-error: true
         with:
           name: JUnit Test Results
-          path: "polling-system/**/target/surefire-reports/*.xml"
+          path: "**/target/surefire-reports/*.xml"
           reporter: java-junit
 
       - name: Upload JaCoCo coverage report
@@ -48,7 +47,7 @@ jobs:
         if: always()
         with:
           name: jacoco-reports
-          path: "polling-system/**/target/site/jacoco/"
+          path: "**/target/site/jacoco/"
 
       - name: Check coverage threshold
         run: |
@@ -59,6 +58,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: build-and-test
     if: github.ref == 'refs/heads/main'
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -70,8 +70,8 @@ jobs:
       - name: Build poll-service image
         uses: docker/build-push-action@v5
         with:
-          context: polling-system
-          file: polling-system/poll-service/Dockerfile
+          context: .
+          file: poll-service/Dockerfile
           push: false
           tags: polling-system/poll-service:${{ github.sha }},polling-system/poll-service:latest
           cache-from: type=gha
@@ -80,8 +80,8 @@ jobs:
       - name: Build vote-processor image
         uses: docker/build-push-action@v5
         with:
-          context: polling-system
-          file: polling-system/vote-processor/Dockerfile
+          context: .
+          file: vote-processor/Dockerfile
           push: false
           tags: polling-system/vote-processor:${{ github.sha }},polling-system/vote-processor:latest
           cache-from: type=gha

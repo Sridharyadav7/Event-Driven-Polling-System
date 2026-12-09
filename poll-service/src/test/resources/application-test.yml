@@ -8,6 +8,9 @@ spring:
 app:
   poll:
     close-check-interval-ms: 999999999  # Disable scheduler in tests
+  outbox:
+    relay:
+      enabled: false  # Tests invoke the relay explicitly
 
 logging:
   level:

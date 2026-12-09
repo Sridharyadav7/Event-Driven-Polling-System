@@ -3,6 +3,7 @@ spring:
     show-sql: false
   flyway:
     enabled: true
+    locations: classpath:db/vote-e2e-migration
 
 logging:
   level:

@@ -1,35 +1,38 @@
-# Multi-stage build for poll-service
-# Stage 1: Build
-FROM eclipse-temurin:17-jdk-alpine AS builder
-WORKDIR /build
+# syntax=docker/dockerfile:1
 
-# Copy parent pom and module poms first for layer caching
-COPY pom.xml ../pom.xml
-COPY poll-service/pom.xml ./pom.xml
+# Stage 1: Build the Poll Service module and its reactor dependencies.
+FROM maven:3.9-eclipse-temurin-17-alpine AS builder
+WORKDIR /workspace
 
-# Download dependencies (cached if pom unchanged)
-RUN --mount=type=cache,target=/root/.m2 \
-    mvn -f ../pom.xml dependency:go-offline -pl poll-service -am -q 2>/dev/null || true
-
-COPY poll-service/src ./src
-COPY ../pom.xml ../pom.xml
+# Copy the parent and all module POMs first so Maven can resolve the reactor.
+COPY pom.xml ./pom.xml
+COPY poll-service/pom.xml ./poll-service/pom.xml
+COPY vote-processor/pom.xml ./vote-processor/pom.xml
 
 RUN --mount=type=cache,target=/root/.m2 \
-    mvn -f ../pom.xml clean package -pl poll-service -am -DskipTests -q
+    mvn -B -pl poll-service -am dependency:go-offline -DskipTests
 
-# Stage 2: Runtime
+COPY poll-service/src ./poll-service/src
+
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -B -pl poll-service -am clean package -Dmaven.test.skip=true
+
+# Stage 2: Lightweight Java 17 runtime.
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
 
-# Non-root user for security
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+
+COPY --from=builder /workspace/poll-service/target/poll-service-*-exec.jar app.jar
+COPY --chown=appuser:appgroup ca.pem /app/ca.pem
+
 USER appuser
 
-COPY --from=builder /build/target/poll-service-*.jar app.jar
+EXPOSE 10000
 
-EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
+    CMD wget -q -O - "http://localhost:${PORT:-8080}/actuator/health" | grep -q '"status":"UP"' || exit 1
 
-# JVM tuning: container-aware memory settings
 ENTRYPOINT ["java", \
   "-XX:+UseContainerSupport", \
   "-XX:MaxRAMPercentage=75.0", \

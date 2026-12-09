@@ -1,0 +1,28 @@
+# Git / IDE / OS noise
+.git
+.gitignore
+.github
+.idea
+*.iml
+.classpath
+.project
+.settings/
+.factorypath
+.DS_Store
+Thumbs.db
+
+# Build output and logs
+**/target
+**/*.log
+logs
+*.log
+
+# Environment / secrets
+.env
+*.env
+
+# Not needed inside the Docker build context
+README.md
+docker-compose.yml
+k8s
+**/src/test

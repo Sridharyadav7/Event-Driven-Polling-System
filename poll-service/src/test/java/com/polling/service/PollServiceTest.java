@@ -1,15 +1,19 @@
 package com.polling.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.polling.dto.CreatePollRequest;
 import com.polling.dto.PollResponse;
 import com.polling.dto.VoteRequest;
 import com.polling.entity.Poll;
+import com.polling.entity.PollOutboxEvent;
 import com.polling.entity.User;
+import com.polling.entity.VoteAcceptance;
 import com.polling.event.VoteCastEvent;
 import com.polling.exception.*;
+import com.polling.repository.PollOutboxRepository;
 import com.polling.repository.PollRepository;
 import com.polling.repository.UserRepository;
-import com.polling.repository.VoteRepository;
+import com.polling.repository.VoteAcceptanceRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
@@ -19,7 +23,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.dao.DataIntegrityViolationException;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -28,7 +32,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -36,10 +40,11 @@ class PollServiceTest {
 
     @Mock PollRepository pollRepository;
     @Mock UserRepository userRepository;
-    @Mock VoteRepository voteRepository;
-    @Mock KafkaTemplate<String, VoteCastEvent> kafkaTemplate;
+    @Mock VoteAcceptanceRepository voteAcceptanceRepository;
+    @Mock PollOutboxRepository pollOutboxRepository;
     @Mock ResultsService resultsService;
-    @Spy  MeterRegistry meterRegistry = new SimpleMeterRegistry();
+    @Spy ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
+    @Spy MeterRegistry meterRegistry = new SimpleMeterRegistry();
     @InjectMocks PollService pollService;
 
     private User sampleUser() {
@@ -85,37 +90,56 @@ class PollServiceTest {
     }
 
     @Test
-    void castVote_publishesKafkaEvent() {
+    void castVote_persistsAcceptanceAndOutboxAtomically() throws Exception {
         User voter = sampleUser();
         Poll poll = samplePoll(voter);
         UUID pollId = poll.getPollId();
         UUID voterId = voter.getId();
 
         when(pollRepository.findById(pollId)).thenReturn(Optional.of(poll));
-        when(voteRepository.existsByPollIdAndVoterId(pollId, voterId)).thenReturn(false);
+        when(voteAcceptanceRepository.existsByPollIdAndVoterId(pollId, voterId))
+                .thenReturn(false);
 
         VoteRequest req = new VoteRequest();
         req.setOptionId("opt-1");
 
         pollService.castVote(pollId, voterId, req);
 
-        ArgumentCaptor<VoteCastEvent> captor = ArgumentCaptor.forClass(VoteCastEvent.class);
-        verify(kafkaTemplate).send(eq("vote_cast"), eq(pollId.toString()), captor.capture());
-        assertThat(captor.getValue().getPollId()).isEqualTo(pollId);
-        assertThat(captor.getValue().getVoterId()).isEqualTo(voterId);
-        assertThat(captor.getValue().getOptionId()).isEqualTo("opt-1");
-        assertThat(captor.getValue().getEventId()).isNotNull();
+        ArgumentCaptor<VoteAcceptance> acceptanceCaptor =
+                ArgumentCaptor.forClass(VoteAcceptance.class);
+        verify(voteAcceptanceRepository).saveAndFlush(acceptanceCaptor.capture());
+        assertThat(acceptanceCaptor.getValue().getPollId()).isEqualTo(pollId);
+        assertThat(acceptanceCaptor.getValue().getVoterId()).isEqualTo(voterId);
+        assertThat(acceptanceCaptor.getValue().getOptionId()).isEqualTo("opt-1");
+
+        ArgumentCaptor<PollOutboxEvent> outboxCaptor =
+                ArgumentCaptor.forClass(PollOutboxEvent.class);
+        verify(pollOutboxRepository).save(outboxCaptor.capture());
+
+        PollOutboxEvent outbox = outboxCaptor.getValue();
+        assertThat(outbox.getEventType()).isEqualTo(PollOutboxEvent.VOTE_CAST_EVENT_TYPE);
+        assertThat(outbox.getAggregateId()).isEqualTo(pollId);
+        assertThat(outbox.getStatus()).isEqualTo(PollOutboxEvent.Status.PENDING);
+        assertThat(outbox.getRetryCount()).isZero();
+        assertThat(outbox.getNextRetryAt()).isNotNull();
+
+        VoteCastEvent payload = objectMapper.readValue(outbox.getPayload(), VoteCastEvent.class);
+        assertThat(payload.getEventId()).isEqualTo(outbox.getEventId());
+        assertThat(payload.getPollId()).isEqualTo(pollId);
+        assertThat(payload.getVoterId()).isEqualTo(voterId);
+        assertThat(payload.getOptionId()).isEqualTo("opt-1");
     }
 
     @Test
-    void castVote_duplicateVote_throws() {
+    void castVote_duplicateVote_doesNotPersistOutbox() {
         User voter = sampleUser();
         Poll poll = samplePoll(voter);
         UUID pollId = poll.getPollId();
         UUID voterId = voter.getId();
 
         when(pollRepository.findById(pollId)).thenReturn(Optional.of(poll));
-        when(voteRepository.existsByPollIdAndVoterId(pollId, voterId)).thenReturn(true);
+        when(voteAcceptanceRepository.existsByPollIdAndVoterId(pollId, voterId))
+                .thenReturn(true);
 
         VoteRequest req = new VoteRequest();
         req.setOptionId("opt-1");
@@ -124,7 +148,30 @@ class PollServiceTest {
                 .isInstanceOf(DuplicateVoteException.class)
                 .hasMessageContaining("already voted");
 
-        verify(kafkaTemplate, never()).send(any(), any(), any());
+        verify(voteAcceptanceRepository, never()).saveAndFlush(any());
+        verify(pollOutboxRepository, never()).save(any());
+    }
+
+    @Test
+    void castVote_databaseDuplicateRace_doesNotPersistOutbox() {
+        User voter = sampleUser();
+        Poll poll = samplePoll(voter);
+        UUID pollId = poll.getPollId();
+        UUID voterId = voter.getId();
+
+        when(pollRepository.findById(pollId)).thenReturn(Optional.of(poll));
+        when(voteAcceptanceRepository.existsByPollIdAndVoterId(pollId, voterId))
+                .thenReturn(false);
+        when(voteAcceptanceRepository.saveAndFlush(any(VoteAcceptance.class)))
+                .thenThrow(new DataIntegrityViolationException("duplicate"));
+
+        VoteRequest req = new VoteRequest();
+        req.setOptionId("opt-1");
+
+        assertThatThrownBy(() -> pollService.castVote(pollId, voterId, req))
+                .isInstanceOf(DuplicateVoteException.class);
+
+        verify(pollOutboxRepository, never()).save(any());
     }
 
     @Test
@@ -136,7 +183,7 @@ class PollServiceTest {
                 .question("Q?")
                 .options(List.of(new Poll.PollOption("opt-1", "Yes")))
                 .startTime(Instant.now().minusSeconds(3600))
-                .endTime(Instant.now().minusSeconds(1))  // expired
+                .endTime(Instant.now().minusSeconds(1))
                 .status(Poll.Status.ACTIVE)
                 .build();
 
@@ -147,6 +194,8 @@ class PollServiceTest {
 
         assertThatThrownBy(() -> pollService.castVote(poll.getPollId(), voter.getId(), req))
                 .isInstanceOf(PollClosedException.class);
+
+        verifyNoInteractions(voteAcceptanceRepository, pollOutboxRepository);
     }
 
     @Test
@@ -157,13 +206,14 @@ class PollServiceTest {
         UUID voterId = voter.getId();
 
         when(pollRepository.findById(pollId)).thenReturn(Optional.of(poll));
-        when(voteRepository.existsByPollIdAndVoterId(pollId, voterId)).thenReturn(false);
 
         VoteRequest req = new VoteRequest();
         req.setOptionId("INVALID_OPTION");
 
         assertThatThrownBy(() -> pollService.castVote(pollId, voterId, req))
                 .isInstanceOf(InvalidOptionException.class);
+
+        verifyNoInteractions(voteAcceptanceRepository, pollOutboxRepository);
     }
 
     @Test

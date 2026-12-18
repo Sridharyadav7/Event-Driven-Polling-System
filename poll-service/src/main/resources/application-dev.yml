@@ -24,3 +24,9 @@ logging:
   level:
     com.polling: DEBUG
     org.springframework.kafka: INFO
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true

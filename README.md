@@ -7,40 +7,11 @@ A production-grade real-time polling/voting platform demonstrating modern Java b
 
 ## Architecture
 
-```
-┌─────────────┐    JWT     ┌──────────────────────────────────────────┐
-│   Client    │──────────▶│            Poll Service (8080)            │
-│ (Postman /  │           │  ┌────────────┐  ┌───────────────────┐   │
-│  cURL)      │           │  │ AuthCtrl   │  │   PollController  │   │
-└─────────────┘           │  └────────────┘  └────────┬──────────┘   │
-                          │                           │               │
-                          │  ┌────────────────────────▼──────────┐   │
-                          │  │          PollService               │   │
-                          │  │  - Create/list/get polls           │   │
-                          │  │  - Validate vote & publish event   │   │
-                          │  └──┬─────────────────────┬──────────┘   │
-                          │     │                     │               │
-                          │  ┌──▼──────┐    ┌────────▼──────────┐   │
-                          │  │PostgreSQL│    │   KafkaTemplate   │   │
-                          │  └─────────┘    └────────┬──────────┘   │
-                          └───────────────────────────┼──────────────┘
-                                                      │  vote_cast topic
-                          ┌───────────────────────────▼──────────────┐
-                          │         Vote Processor (8082)             │
-                          │  ┌─────────────────────────────────────┐ │
-                          │  │  @KafkaListener (vote_cast)          │ │
-                          │  │  1. Check processed_events (dedup)   │ │
-                          │  │  2. INSERT INTO votes ON CONFLICT DO │ │
-                          │  │     NOTHING (unique constraint)      │ │
-                          │  │  3. HINCRBY poll:{id}:results        │ │
-                          │  │  4. Mark event as processed          │ │
-                          │  └──┬───────────────────┬──────────────┘ │
-                          │     │                   │                 │
-                          │  ┌──▼──────┐    ┌──────▼──────┐         │
-                          │  │PostgreSQL│    │    Redis    │         │
-                          │  └─────────┘    └─────────────┘         │
-                          └──────────────────────────────────────────┘
-```
+<p align="center">
+  <img src="docs/images/system.png"
+       alt="Event-Driven Polling System Architecture"
+       width="100%" />
+</p>
 
 ### Key Design Decisions
 
@@ -295,6 +266,7 @@ Production requires `SPRING_PROFILES_ACTIVE=prod`. Never commit real values.
 | `REDIS_PORT` | Upstash Redis port |
 | `REDIS_PASSWORD` | Upstash Redis password |
 | `REDIS_TLS_ENABLED` | `true` |
+| `REDIS_USERNAME` | Upstash Redis username (`default`) |
 
 `KAFKA_SASL_JAAS_CONFIG` may be supplied instead of the Kafka username/password pair. Optional Kafka/Redis truststore variables exist for private CA providers.
 
@@ -346,6 +318,71 @@ instance, or a background-worker plan if continuous consumption is required.
 
 Legacy Kubernetes manifests remain under `k8s/base` but are not used for the
 Render deployment.
+
+---
+
+## Production Deployment Verification
+
+The application has been deployed and tested using the following infrastructure:
+
+| Component | Technology | Provider |
+|---|---|---|
+| Poll API | Spring Boot 3 | Render |
+| Vote Processor | Spring Boot 3 | Render |
+| Relational Database | PostgreSQL | Neon |
+| Message Broker | Apache Kafka | Aiven |
+| Cache / Results Store | Redis | Upstash |
+| Containerization | Docker | Render |
+
+### Deployment Health
+
+Both microservices were deployed successfully and their Actuator health endpoints reported `UP`.
+
+The following dependencies were verified:
+
+- PostgreSQL connectivity
+- Redis connectivity over TLS
+- Kafka consumer group initialization
+
+### End-to-End API Testing
+
+The following operations were successfully tested against the deployed Poll API:
+
+| Test | Expected Result | Observed Result |
+|---|---|---|
+| User registration | 201 Created | Passed |
+| User login and JWT generation | 200 OK | Passed |
+| Poll creation | 201 Created | Passed |
+| Poll retrieval | 200 OK | Passed |
+| Vote submission | 200 OK | Passed |
+| Duplicate vote submission | 409 Conflict | Passed |
+| Vote count aggregation | Incremented count | Passed |
+
+### Asynchronous Processing and Recovery Test
+
+A failure-recovery scenario was tested:
+
+1. A user submitted a vote while the Vote Processor was unavailable.
+2. The Poll API accepted the vote successfully.
+3. The Vote Processor was brought back online.
+4. The vote count subsequently increased to reflect the accepted vote.
+5. A second user submitted another vote, and the count increased from 1 to 2.
+
+This demonstrated the observed ability of the system to continue accepting votes during processor downtime and process pending work after recovery.
+
+It also demonstrated eventual consistency between vote acceptance and the results projection.
+
+### Duplicate Vote Protection
+
+A repeated vote submission by the same user for the same poll returned:
+
+`409 Conflict`
+
+This verified the duplicate-vote prevention behavior at the API level.
+
+### Testing Notes
+
+These results represent observed production behavior during manual testing. Database-level verification of individual outbox and processed-event records has not yet been documented.
 
 ---
 
